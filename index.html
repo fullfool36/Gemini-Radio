@@ -571,7 +571,7 @@ ${mood}
             console.error(e);
             blocks[i].status = 'error';
             renderBlocks();
-            setStatus(`${blocks[i].title}の音声生成でエラーが発生しました`);
+            setStatus(`${blocks[i].title}エラー: ${e.message}`);
           }
         }
 
