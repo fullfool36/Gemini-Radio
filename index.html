@@ -372,16 +372,39 @@ ${mood}
       return parts.slice(0, 4);
     }
 
-    // --- 2. 音声合成（Gemini Multi-speaker TTS + 429リトライ） ---
+   // --- 2. 音声合成（Gemini 3.8 Multi-speaker TTS対応 + 429リトライ） ---
     async function generateAudioForBlock(apiKey, model, scriptText, mood, retryCount = 0) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-      const ttsPrompt = `以下のラジオ台本を「${mood}」の雰囲気で自然に読み上げてください。\n\n${scriptText}`;
+
+      // 台本を「HostA:」「HostB:」ごとのパーツ配列に変換（3.8系TTSの必須仕様）
+      const lines = scriptText.split('\n').map(l => l.trim()).filter(Boolean);
+      const parts = [];
+      let currentSpeaker = 'HostA';
+
+      for (const line of lines) {
+        const match = line.match(/^(HostA|HostB)\s*[:：]\s*(.+)$/i);
+        if (match) {
+          currentSpeaker = match[1].toLowerCase() === 'hosta' ? 'HostA' : 'HostB';
+          parts.push({
+            text: match[2].trim(),
+            speechMetadata: { speaker: currentSpeaker, style: mood }
+          });
+        } else if (parts.length > 0) {
+          // 話者ラベルがない行は直前のセリフに連結
+          parts[parts.length - 1].text += ' ' + line;
+        } else {
+          parts.push({
+            text: line,
+            speechMetadata: { speaker: currentSpeaker, style: mood }
+          });
+        }
+      }
 
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: ttsPrompt }] }],
+          contents: [{ parts }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -396,9 +419,9 @@ ${mood}
         })
       });
 
-      // 無料枠のレート制限（429）時は待機してリトライ
+      // レート制限（429）時は待機してリトライ
       if (res.status === 429 && retryCount < 3) {
-        setStatus(`無料枠の制限待機中... (${(retryCount + 1) * 15}秒後に再試行)`);
+        setStatus(`制限待機中... (${(retryCount + 1) * 15}秒後に再試行)`);
         await sleep((retryCount + 1) * 15000);
         return generateAudioForBlock(apiKey, model, scriptText, mood, retryCount + 1);
       }
@@ -414,11 +437,16 @@ ${mood}
         throw new Error('音声データが返されませんでした');
       }
 
-      const pcmBytes = base64ToUint8Array(inlineData.data);
-      const wavBlob = pcmToWavBlob(pcmBytes, 24000, 1, 16);
-      return URL.createObjectURL(wavBlob);
-    }
+      const bytes = base64ToUint8Array(inlineData.data);
+      const mimeType = inlineData.mimeType || '';
+      // WAV等で返ってきた場合はそのまま再生、生PCMの場合のみWAVヘッダを付与
+      const audioBlob = mimeType.includes('wav') || mimeType.includes('mpeg')
+        ? new Blob([bytes], { type: mimeType })
+        : pcmToWavBlob(bytes, 24000, 1, 16);
 
+      return URL.createObjectURL(audioBlob);
+    }
+    
     // --- PCM -> WAV 変換 ---
     function base64ToUint8Array(base64) {
       const binary = atob(base64);
